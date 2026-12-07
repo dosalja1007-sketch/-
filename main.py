@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""GG Island AI - 6종 미니게임 자동화 (노란빛 스킬키 1회 입력 + 고속 정밀 과녁 클릭)"""
+"""GG Island AI - 6종 미니게임 자동화 (Q/A/D 구멍 구조 정밀 판독 포함 완성본)"""
 
 import ctypes
 import math
@@ -27,21 +27,102 @@ REGIONS = {
 
 ALLOWED_SKILL_KEYS = ("Q", "W", "E", "R", "A", "S", "D", "F")
 
+# 픽셀 아트 대문자 9x9 템플릿 (Q, A, D 특징 강조)
 KEY_TEMPLATES = {
-    "Q": ["001111100", "011000110", "110000011", "110000011", "110000011", "110011011", "011001110", "001111011", "000000011"],
-    "W": ["110000011", "110000011", "110010011", "110111011", "110111011", "111101111", "011000110", "011000110", "010000010"],
-    "E": ["111111111", "111111111", "110000000", "110000000", "111111100", "110000000", "110000000", "111111111", "111111111"],
-    "R": ["111111100", "111111110", "110000111", "110000111", "111111110", "111111000", "110011100", "110001110", "110000111"],
-    "A": ["000111000", "001111100", "011000110", "110000011", "111111111", "111111111", "110000011", "110000011", "110000011"],
-    "S": ["011111110", "111000111", "110000000", "011111000", "001111110", "000000111", "000000111", "111000111", "011111110"],
-    "D": ["111111000", "111111100", "110001110", "110000111", "110000111", "110000111", "110001110", "111111100", "111111000"],
-    "F": ["111111111", "111111111", "110000000", "110000000", "111111100", "111111100", "110000000", "110000000", "110000000"],
+    "Q": [
+        "011111100",
+        "110000110",
+        "110000110",
+        "110000110",
+        "110011110",
+        "110001110",
+        "011111110",
+        "000000111",
+        "000000011",
+    ],
+    "W": [
+        "110000011",
+        "110000011",
+        "110010011",
+        "110111011",
+        "110111011",
+        "111101111",
+        "011000110",
+        "011000110",
+        "010000010",
+    ],
+    "E": [
+        "111111111",
+        "111111111",
+        "110000000",
+        "110000000",
+        "111111100",
+        "110000000",
+        "110000000",
+        "111111111",
+        "111111111",
+    ],
+    "R": [
+        "111111100",
+        "111111110",
+        "110000111",
+        "110000111",
+        "111111110",
+        "111111000",
+        "110011100",
+        "110001110",
+        "110000111",
+    ],
+    "A": [
+        "000111000",
+        "001101100",
+        "011000110",
+        "110000011",
+        "111111111",
+        "111111111",
+        "110000011",
+        "110000011",
+        "110000011",
+    ],
+    "S": [
+        "011111110",
+        "111000111",
+        "110000000",
+        "011111000",
+        "001111110",
+        "000000111",
+        "000000111",
+        "111000111",
+        "011111110",
+    ],
+    "D": [
+        "111111000",
+        "110001110",
+        "110000111",
+        "110000111",
+        "110000111",
+        "110000111",
+        "110000111",
+        "110001110",
+        "111111000",
+    ],
+    "F": [
+        "111111111",
+        "111111111",
+        "110000000",
+        "110000000",
+        "111111100",
+        "111111100",
+        "110000000",
+        "110000000",
+        "110000000",
+    ],
 }
 
 COLOR_RANGES_HSV = {
     "red": [((0, 95, 85), (9, 255, 255)), ((163, 95, 85), (180, 255, 255))],
     "orange": [((8, 120, 120), (22, 255, 255))],
-    "yellow": [((15, 95, 135), (38, 255, 255))],
+    "yellow": [((14, 70, 120), (40, 255, 255))],
     "green": [((45, 95, 90), (85, 255, 255))],
     "blue": [((95, 110, 90), (132, 255, 255))],
 }
@@ -81,20 +162,55 @@ class GameAnalyzer:
             arr = np.array([[255 if c == "1" else 0 for c in row] for row in KEY_TEMPLATES[ch]], dtype=np.uint8)
             self.templates[ch] = cv2.resize(arr, (27, 27), interpolation=cv2.INTER_NEAREST)
 
-    def _match_glyph(self, bin_patch):
+    def _classify_glyph(self, bin_patch):
+        """템플릿 매칭 + Q/A/D/R 닫힌 구멍 구조 보정"""
         ys, xs = np.where(bin_patch > 0)
         if len(xs) < 8:
             return None, -1.0
         cropped = bin_patch[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
         if cropped.shape[0] < 5 or cropped.shape[1] < 3:
             return None, -1.0
+
         glyph = cv2.resize(cropped, (27, 27), interpolation=cv2.INTER_AREA)
-        best_ch, best_score = None, -1.0
+        _, glyph_bin = cv2.threshold(glyph, 127, 255, cv2.THRESH_BINARY)
+
+        # 닫힌 구멍(hole) 검출 (Q, A, D, R은 내부에 닫힌 구멍이 있음)
+        padded = cv2.copyMakeBorder(glyph_bin, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=0)
+        contours, hierarchy = cv2.findContours(padded, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        holes = []
+        if hierarchy is not None:
+            for idx, h_info in enumerate(hierarchy[0]):
+                if h_info[3] != -1 and cv2.contourArea(contours[idx]) >= 6:
+                    hx, hy, hw, hh = cv2.boundingRect(contours[idx])
+                    holes.append((hx + hw * 0.5, hy + hh * 0.5, hw, hh))
+
+        scores = {}
         for ch, tmpl in self.templates.items():
-            score = float(cv2.matchTemplate(glyph, tmpl, cv2.TM_CCOEFF_NORMED)[0][0])
-            if score > best_score:
-                best_score, best_ch = score, ch
-        return best_ch, best_score
+            sc = float(cv2.matchTemplate(glyph_bin, tmpl, cv2.TM_CCOEFF_NORMED)[0][0])
+            scores[ch] = sc
+
+        # 구멍이 1개 감지되면 Q / A / D / R 후보에 가산점 부여 및 기하학적 구분
+        if len(holes) >= 1:
+            # 가장 큰 구멍 기준
+            hx, hy, hw, hh = max(holes, key=lambda item: item[2] * item[3])
+            # 왼쪽 세로 기둥 픽셀 밀도(D, R은 왼쪽 기둥이 꽉 참 / Q, A는 왼쪽 상하단이 깎임)
+            left_col_ratio = float(np.count_nonzero(glyph_bin[:, :5])) / (27.0 * 5.0)
+            # 우측 하단 꼬리(Q는 우측 하단 끝 (20:, 20:)에 꼬리 픽셀이 돌출)
+            br_tail = float(np.count_nonzero(glyph_bin[21:, 21:])) / 36.0
+            # 하단 중앙 개방 여부(A는 하단 중앙이 비어 다리 두 개로 갈라짐)
+            bottom_mid_open = float(np.count_nonzero(glyph_bin[20:, 10:17])) / (7.0 * 7.0)
+
+            if bottom_mid_open < 0.18 and hy < 17.5:
+                scores["A"] += 0.28
+            elif br_tail > 0.25 and left_col_ratio < 0.65:
+                scores["Q"] += 0.28
+            elif left_col_ratio >= 0.58 and hh >= 10:
+                scores["D"] += 0.28
+            elif left_col_ratio >= 0.58 and hy < 15.0:
+                scores["R"] += 0.22
+
+        best_ch = max(scores, key=scores.get)
+        return best_ch, scores[best_ch]
 
     def detect_glowing_skill_key(self, frame):
         """현재 노란색으로 빛나는 스킬키 박스 1개를 찾아 알파벳과 위치 시그니처 반환"""
@@ -106,14 +222,13 @@ class GameAnalyzer:
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         rh, rw = gray.shape[:2]
 
-        # 노란색 하이라이트(빛나는 테두리/배경) 마스크 추출 후 하나의 키캡 박스로 결합
         yellow_m = color_mask(hsv, "yellow")
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
         closed = cv2.morphologyEx(yellow_m, cv2.MORPH_CLOSE, kernel)
 
         contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         best_box = None
-        best_yellow_px = 35  # 노란 픽셀이 일정 이상 빛나는 키캡만 인정
+        best_yellow_px = 30
 
         for cnt in contours:
             x, y, w, h = cv2.boundingRect(cnt)
@@ -128,26 +243,27 @@ class GameAnalyzer:
             return None
 
         x, y, w, h = best_box
-        # 외곽 테두리(20%)를 제외하고 키캡 내부의 어두운 알파벳 글자 추출
-        pad_x, pad_y = max(3, int(w * 0.20)), max(3, int(h * 0.20))
+        pad_x, pad_y = max(3, int(w * 0.19)), max(3, int(h * 0.19))
         inner_gray = gray[y + pad_y:y + h - pad_y, x + pad_x:x + w - pad_x]
         if inner_gray.size == 0:
             return None
 
-        # 어두운 글자와 밝은 글자 두 방식 중 템플릿 일치도가 높은 알파벳 선택
         best_ch, best_score = None, -1.0
-        for inv_flag in (True, False):
-            flag = (cv2.THRESH_BINARY_INV if inv_flag else cv2.THRESH_BINARY) + cv2.THRESH_OTSU
-            _, inner_bin = cv2.threshold(inner_gray, 0, 255, flag)
-            ch, sc = self._match_glyph(inner_bin)
+        # Otsu + 고정 임계값(110, 140)을 함께 시도해 Q/A/D의 얇은 획도 끊기지 않게 추출
+        candidates = [
+            cv2.threshold(inner_gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1],
+            cv2.threshold(inner_gray, 115, 255, cv2.THRESH_BINARY_INV)[1],
+            cv2.threshold(inner_gray, 145, 255, cv2.THRESH_BINARY_INV)[1],
+        ]
+        for bin_img in candidates:
+            ch, sc = self._classify_glyph(bin_img)
             if ch and sc > best_score:
                 best_score = sc
                 best_ch = ch
 
-        if not best_ch or best_score < 0.35:
+        if not best_ch or best_score < 0.30:
             return None
 
-        # 같은 칸(x좌표 14px 단위)에 머물러 있는지 구분하는 시그니처
         slot_bucket = (x + w // 2) // 14
         sig = f"{best_ch}@{slot_bucket}"
         return best_ch, sig, best_score
@@ -188,7 +304,6 @@ class GameAnalyzer:
         return best_color, click_pt, problem_sig
 
     def detect_bullseye_target(self, hsv_play, px0, py0, total_px):
-        """작아지고 움직이는 과녁의 정중앙(노란 십자 우선, 외곽 붉은 원 보조)을 정밀 추출"""
         red_m = color_mask(hsv_play, "red")
         yellow_m = color_mask(hsv_play, "yellow")
         closed = cv2.morphologyEx(
@@ -331,7 +446,7 @@ class AutoController:
         if k in VK_SCANCODES:
             vk, scan = VK_SCANCODES[k]
             ctypes.windll.user32.keybd_event(vk, scan, 0, 0)
-            time.sleep(0.008)
+            time.sleep(0.012)
             ctypes.windll.user32.keybd_event(vk, scan, 0x0002, 0)
 
     def execute(self, game_type, payload, mon_offset):
@@ -345,7 +460,6 @@ class AutoController:
 
         elif game_type == "target":
             tx, ty = payload
-            # 이미 클릭한 같은 과녁(18px 이내)은 중복 클릭 방지, 새 위치 과녁은 즉시 1회 클릭
             if self.last_target_pos is not None:
                 if math.hypot(tx - self.last_target_pos[0], ty - self.last_target_pos[1]) < 18.0 and (now - self.last_target_time) < 0.25:
                     return
@@ -358,7 +472,6 @@ class AutoController:
 
         elif game_type == "skill_combo":
             ch, sig = payload
-            # 노란색으로 빛나는 해당 칸을 이미 눌렀으면 중복 입력 방지 (다음 칸이 빛날 때만 1회 입력)
             if sig == self.last_skill_sig and (now - self.last_skill_time) < 0.40:
                 return
             self._tap_key(ch)
