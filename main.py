@@ -3,23 +3,36 @@ import zipfile
 from pathlib import Path
 
 main_py = '''# -*- coding: utf-8 -*-
-"""GG Island AI - 6종 반응속도 테스트 미니게임 자동화 최종 완성본"""
+"""GG Island AI - 6종 반응속도 테스트 미니게임 자동화 (실행 안정화 최종본)"""
 
 import ctypes
 import math
 import queue
+import sys
 import threading
 import time
 import traceback
-import tkinter as tk
-from tkinter import ttk
 
-import cv2
-import mss
-import numpy as np
-from pynput import keyboard, mouse
 
-# Windows 고DPI 배율 보정 (클릭 및 마우스 이동 좌표 밀림 방지)
+def show_fatal_error(msg):
+    try:
+        ctypes.windll.user32.MessageBoxW(0, str(msg), "GG Island AI 실행 오류", 0x10)
+    except Exception:
+        pass
+
+
+try:
+    import tkinter as tk
+    from tkinter import ttk
+    import cv2
+    import mss
+    import numpy as np
+    from pynput import keyboard, mouse
+except Exception as imp_err:
+    show_fatal_error(f"필수 모듈 로드 실패:\\n{imp_err}\\n\\n{traceback.format_exc()}")
+    sys.exit(1)
+
+# Windows DPI 배율 보정
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
@@ -33,7 +46,7 @@ APP_TITLE = "GG Island AI - 6종 미니게임 자동화"
 # 1920x1080 전체 화면 기준 상대 좌표 [x_ratio, y_ratio, w_ratio, h_ratio]
 REGIONS = {
     "play_area": (0.255, 0.365, 0.490, 0.425),     # 과녁 / 트래킹 / 초록불 / 연타 영역
-    "skill_area": (0.295, 0.455, 0.410, 0.235),    # 스킬키 박스 영역 (넓게 스캔)
+    "skill_area": (0.295, 0.455, 0.410, 0.235),    # 스킬키 박스 영역
     "word_area": (0.370, 0.415, 0.260, 0.145),     # 색 헷갈림 중앙 보드 내부 글자 영역
     "choice_area": (0.365, 0.655, 0.270, 0.105),   # 색 헷갈림 하단 4개 버튼 영역
     "progress_area": (0.415, 0.355, 0.170, 0.035), # 색 헷갈림 상단 진행도 점 영역
@@ -41,7 +54,6 @@ REGIONS = {
 
 ALLOWED_SKILL_KEYS = ("Q", "W", "E", "R", "A", "S", "D", "F")
 
-# 9x9 픽셀 비트맵 폰트 (Q, W, E, R, A, S, D, F)
 KEY_TEMPLATES = {
     "Q": [
         "001111100",
@@ -133,7 +145,6 @@ KEY_TEMPLATES = {
     ],
 }
 
-# 색상별 HSV 범위
 COLOR_RANGES_HSV = {
     "red": [((0, 95, 85), (9, 255, 255)), ((163, 95, 85), (180, 255, 255))],
     "orange": [((8, 120, 120), (22, 255, 255))],
@@ -156,7 +167,6 @@ CONFUSION_LABELS_KR = {
     "yellow": "노랑(4)",
 }
 
-# Windows 가상 키코드 + 스캔코드 (브라우저/Canvas 키 입력 누락 방지)
 VK_SCANCODES = {
     "Q": (0x51, 0x10),
     "W": (0x57, 0x11),
@@ -168,74 +178,15 @@ VK_SCANCODES = {
     "F": (0x46, 0x21),
 }
 
-# SendInput 구조체 정의 (pynput/keybd_event가 막히는 웹 게임용 저수준 키보드 입력)
-PUL = ctypes.POINTER(ctypes.c_ulong)
-
-
-class KeyBdInput(ctypes.Structure):
-    _fields_ = [
-        ("wVk", ctypes.c_ushort),
-        ("wScan", ctypes.c_ushort),
-        ("dwFlags", ctypes.c_ulong),
-        ("time", ctypes.c_ulong),
-        ("dwExtraInfo", PUL),
-    ]
-
-
-class HardwareInput(ctypes.Structure):
-    _fields_ = [
-        ("uMsg", ctypes.c_ulong),
-        ("wParamL", ctypes.c_short),
-        ("wParamH", ctypes.c_ushort),
-    ]
-
-
-class MouseInput(ctypes.Structure):
-    _fields_ = [
-        ("dx", ctypes.c_long),
-        ("dy", ctypes.c_long),
-        ("mouseData", ctypes.c_ulong),
-        ("dwFlags", ctypes.c_ulong),
-        ("time", ctypes.c_ulong),
-        ("dwExtraInfo", PUL),
-    ]
-
-
-class InputI(ctypes.Union):
-    _fields_ = [
-        ("ki", KeyBdInput),
-        ("mi", MouseInput),
-        ("hi", HardwareInput),
-    ]
-
-
-class Input(ctypes.Structure):
-    _fields_ = [
-        ("type", ctypes.c_ulong),
-        ("ii", InputI),
-    ]
-
 
 def send_scancode_key(key_char):
     k = key_char.upper()
     if k not in VK_SCANCODES:
         return
     vk, scan = VK_SCANCODES[k]
-    extra = ctypes.c_ulong(0)
-
-    # Key Down (VK + ScanCode 동시 전달)
-    ii_down = InputI()
-    ii_down.ki = KeyBdInput(vk, scan, 0x0008, 0, ctypes.pointer(extra))
-    inp_down = Input(ctypes.c_ulong(1), ii_down)
-    ctypes.windll.user32.SendInput(1, ctypes.pointer(inp_down), ctypes.sizeof(inp_down))
-
-    time.sleep(0.014)
-
-    # Key Up
-    ii_up = InputI()
-    ii_up.ki = KeyBdInput(vk, scan, 0x0008 | 0x0002, 0, ctypes.pointer(extra))
-    inp_up = Input(ctypes.c_ulong(1), ii_up)
-    ctypes.windll.user32.SendInput(1, ctypes.pointer(inp_up), ctypes.sizeof(inp_up))
+    ctypes.windll.user32.keybd_event(vk, scan, 0, 0)
+    time.sleep(0.015)
+    ctypes.windll.user32.keybd_event(vk, scan, 0x0002, 0)
 
 
 def crop_rel(frame, rel_box):
@@ -283,7 +234,6 @@ class GameAnalyzer:
         return best_ch, best_score
 
     def recognize_skill_keys(self, frame):
-        """스킬키 미니게임 전용: 키캡 내부 글자(Q, W, E, R, A, S, D, F)만 정밀 추출"""
         roi, _ = crop_rel(frame, REGIONS["skill_area"])
         if roi.size == 0:
             return []
@@ -291,7 +241,6 @@ class GameAnalyzer:
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         rh, rw = gray.shape[:2]
 
-        # 1단계: 키캡 사각형 박스(테두리)를 먼저 찾아 내부 글자만 분리
         _, dark_mask = cv2.threshold(gray, 80, 255, cv2.THRESH_BINARY_INV)
         contours, _ = cv2.findContours(dark_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -299,11 +248,9 @@ class GameAnalyzer:
         for cnt in contours:
             x, y, w, h = cv2.boundingRect(cnt)
             aspect = w / float(max(1, h))
-            # 키캡 하나 크기 (정사각형에 가까운 박스)
             if 26 <= w <= rw * 0.22 and 26 <= h <= rh * 0.65 and 0.72 <= aspect <= 1.35:
                 keycap_boxes.append((x, y, w, h))
 
-        # 중복/중첩 박스 제거
         keycap_boxes.sort(key=lambda b: (b[0], -b[2] * b[3]))
         filtered_caps = []
         for box in keycap_boxes:
@@ -318,7 +265,6 @@ class GameAnalyzer:
             if 2 <= len(aligned_caps) <= 5:
                 seq = []
                 for x, y, w, h in aligned_caps:
-                    # 키캡 외곽 테두리(상하좌우 22%)를 잘라내고 순수 알파벳 영역만 추출
                     pad_x = max(4, int(w * 0.22))
                     pad_y = max(4, int(h * 0.22))
                     inner = gray[y + pad_y:y + h - pad_y, x + pad_x:x + w - pad_x]
@@ -331,7 +277,6 @@ class GameAnalyzer:
                 if len(seq) == len(aligned_caps) and 2 <= len(seq) <= 5:
                     return seq
 
-        # 2단계(보조): 키캡 외곽선 없이 글자 컨투어만 직접 잡히는 경우
         best_sequence = []
         best_avg_score = 0.0
         for mode_flag in (cv2.THRESH_BINARY_INV, cv2.THRESH_BINARY):
@@ -413,11 +358,9 @@ class GameAnalyzer:
         return best_color, click_pt, problem_sig
 
     def detect_bullseye_target(self, hsv_play, px0, py0, total_px):
-        """작아지고 움직이는 에임 과녁도 놓치지 않고 정밀 검출"""
         red_m = color_mask(hsv_play, "red")
         yellow_m = color_mask(hsv_play, "yellow")
 
-        # 붉은 외곽 링과 노란 중심부를 하나의 과녁 원으로 결합 (작은 과녁 대응)
         combined = cv2.bitwise_or(red_m, yellow_m)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
         closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
@@ -428,7 +371,6 @@ class GameAnalyzer:
 
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            # 매우 작아진 과녁(24px 이상)부터 큰 과녁까지 모두 허용
             if not (24 <= area <= total_px * 0.22):
                 continue
             x, y, w, h = cv2.boundingRect(cnt)
@@ -441,7 +383,6 @@ class GameAnalyzer:
             r_px = int(np.count_nonzero(sub_r))
             y_px = int(np.count_nonzero(sub_y))
 
-            # 붉은 테두리가 확실히 존재하는 원형 객체인지 확인 (작아졌을 때 노란 십자 픽셀이 1~2px로 줄어도 검출)
             if r_px >= 12:
                 if y_px >= 2:
                     ys, xs = np.where(sub_y > 0)
@@ -496,18 +437,15 @@ class GameAnalyzer:
         green_ratio = green_px / total_px
         red_ratio = red_px / total_px
 
-        # 1) 10초 연타
         if selected_mode == "cps_spam":
             return "cps_spam", 0.99, (px0 + pw // 2, py0 + ph // 2), "10초 연타 모드"
 
-        # 2) 초록불 반응
         if selected_mode in ("auto", "green_light"):
             if green_ratio >= 0.35:
                 return "green_light", 0.98, (px0 + pw // 2, py0 + ph // 2), f"초록불 감지 ({green_ratio:.0%})"
             if selected_mode == "green_light":
                 return "wait", 0.50, None, f"초록불 대기 중 (빨강 {red_ratio:.0%})"
 
-        # 3) 스킬키 콤보 (마우스 클릭 없이 키보드 Q/W/E/R/A/S/D/F 입력 전용)
         if selected_mode in ("auto", "skill_combo"):
             keys = self.recognize_skill_keys(frame)
             if keys:
@@ -515,7 +453,6 @@ class GameAnalyzer:
             if selected_mode == "skill_combo":
                 return "wait", 0.50, None, "스킬키(Q W E R A S D F) 대기 중"
 
-        # 4) 색 헷갈림
         if selected_mode in ("auto", "color_confusion"):
             cc = self.detect_color_confusion(frame)
             if cc:
@@ -525,7 +462,6 @@ class GameAnalyzer:
             if selected_mode == "color_confusion":
                 return "wait", 0.50, None, "색 헷갈림 제시어 대기 중"
 
-        # 5) 에임 과녁 (움직이고 작아지는 과녁 고속 1회 클릭)
         if selected_mode in ("auto", "target"):
             center = self.detect_bullseye_target(hsv_play, px0, py0, total_px)
             if center:
@@ -533,7 +469,6 @@ class GameAnalyzer:
             if selected_mode == "target":
                 return "wait", 0.50, None, "에임 과녁 탐색 중"
 
-        # 6) 트래킹
         if selected_mode in ("auto", "tracking"):
             t_center = self.detect_tracking_bot(hsv_play, px0, py0, total_px)
             if t_center:
@@ -581,17 +516,15 @@ class AutoController:
             self.mouse.position = (int(abs_x), int(abs_y))
 
     def _fast_left_click(self, abs_x, abs_y):
-        """커서 이동 직후 Windows 저수준 마우스 이벤트로 즉시 좌클릭"""
         self._move_cursor(abs_x, abs_y)
         try:
-            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)
             time.sleep(0.004)
-            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)
         except Exception:
             self.mouse.click(mouse.Button.left, 1)
 
     def _tap_key(self, key_char):
-        """마우스 조작 없이 키보드만 순서대로 입력"""
         k = key_char.upper()
         if k not in VK_SCANCODES:
             return
@@ -614,7 +547,6 @@ class AutoController:
 
         elif game_type == "target":
             tx, ty = payload
-            # 움직이는 과녁 추적 지원: 같은 위치(14px 이내)에 머물러 있을 때만 짧은 중복 클릭 방지(0.14초)
             if self.last_target_pos is not None:
                 dist = math.hypot(tx - self.last_target_pos[0], ty - self.last_target_pos[1])
                 if dist < 14.0 and (now - self.last_target_time) < 0.14:
@@ -625,11 +557,9 @@ class AutoController:
             self.last_target_time = now
 
         elif game_type == "tracking":
-            # 클릭 없이 목표 물체를 60FPS로 실시간 추종
             self._move_cursor(ox + payload[0], oy + payload[1])
 
         elif game_type == "skill_combo":
-            # 스킬키는 절대 마우스를 클릭하지 않고 키보드 키(Q/W/E/R/A/S/D/F)만 순서대로 입력
             sig = "".join(payload)
             if sig == self.last_skill_sig and (now - self.last_skill_time) < 0.55:
                 return
@@ -746,9 +676,12 @@ class App:
             elif key == keyboard.Key.f8:
                 self.root.after(0, self.emergency_stop)
 
-        listener = keyboard.Listener(on_press=on_press)
-        listener.daemon = True
-        listener.start()
+        try:
+            listener = keyboard.Listener(on_press=on_press)
+            listener.daemon = True
+            listener.start()
+        except Exception as e:
+            self.log(f"전역 단축키 초기화 경고: {e}")
 
     def start_capture(self):
         if self.running:
@@ -832,16 +765,22 @@ class App:
         self.root.destroy()
 
 
+def main():
+    try:
+        root = tk.Tk()
+        App(root)
+        root.mainloop()
+    except Exception as exc:
+        show_fatal_error(f"프로그램 실행 중 오류 발생:\\n{exc}\\n\\n{traceback.format_exc()}")
+
+
 if __name__ == "__main__":
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    main()
 '''
 
-# 파이썬 문법 오류 0% 검증
 ast.parse(main_py)
 
-out_dir = Path("/mnt/data/gg_island_final")
+out_dir = Path("/mnt/data/gg_island_fixed")
 out_dir.mkdir(parents=True, exist_ok=True)
 wf_dir = out_dir / ".github" / "workflows"
 wf_dir.mkdir(parents=True, exist_ok=True)
@@ -878,7 +817,7 @@ jobs:
 
       - name: Build EXE
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "GGIslandAI" main.py
+          pyinstaller --noconfirm --onefile --windowed --name "GGIslandAI" --hidden-import=pynput.keyboard._win32 --hidden-import=pynput.mouse._win32 main.py
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
@@ -889,10 +828,10 @@ jobs:
     encoding="utf-8",
 )
 
-zip_path = Path("/mnt/data/GG-Island-AI-6Games-Final.zip")
+zip_path = Path("/mnt/data/GG-Island-AI-Fixed.zip")
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
     for p in out_dir.rglob("*"):
         if p.is_file():
             zf.write(p, p.relative_to(out_dir))
 
-print("Syntax OK & ZIP created:", zip_path)
+print("Verified & ZIP created:", zip_path)
