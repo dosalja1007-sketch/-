@@ -1,148 +1,41 @@
-import ast
-import zipfile
-from pathlib import Path
-
-main_py = '''# -*- coding: utf-8 -*-
-"""GG Island AI - 6종 반응속도 테스트 미니게임 자동화 (실행 안정화 최종본)"""
+# -*- coding: utf-8 -*-
+"""GG Island AI - 6종 미니게임 자동화 (무조건 창이 열리는 안정화 버전)"""
 
 import ctypes
 import math
 import queue
-import sys
 import threading
 import time
 import traceback
+import tkinter as tk
+from tkinter import ttk
 
-
-def show_fatal_error(msg):
-    try:
-        ctypes.windll.user32.MessageBoxW(0, str(msg), "GG Island AI 실행 오류", 0x10)
-    except Exception:
-        pass
-
-
-try:
-    import tkinter as tk
-    from tkinter import ttk
-    import cv2
-    import mss
-    import numpy as np
-    from pynput import keyboard, mouse
-except Exception as imp_err:
-    show_fatal_error(f"필수 모듈 로드 실패:\\n{imp_err}\\n\\n{traceback.format_exc()}")
-    sys.exit(1)
-
-# Windows DPI 배율 보정
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
+import cv2
+import mss
+import numpy as np
 
 APP_TITLE = "GG Island AI - 6종 미니게임 자동화"
 
-# 1920x1080 전체 화면 기준 상대 좌표 [x_ratio, y_ratio, w_ratio, h_ratio]
+# 1920x1080 기준 상대 좌표 [x_ratio, y_ratio, w_ratio, h_ratio]
 REGIONS = {
-    "play_area": (0.255, 0.365, 0.490, 0.425),     # 과녁 / 트래킹 / 초록불 / 연타 영역
-    "skill_area": (0.295, 0.455, 0.410, 0.235),    # 스킬키 박스 영역
-    "word_area": (0.370, 0.415, 0.260, 0.145),     # 색 헷갈림 중앙 보드 내부 글자 영역
-    "choice_area": (0.365, 0.655, 0.270, 0.105),   # 색 헷갈림 하단 4개 버튼 영역
-    "progress_area": (0.415, 0.355, 0.170, 0.035), # 색 헷갈림 상단 진행도 점 영역
+    "play_area": (0.255, 0.365, 0.490, 0.425),
+    "skill_area": (0.295, 0.455, 0.410, 0.235),
+    "word_area": (0.370, 0.415, 0.260, 0.145),
+    "choice_area": (0.365, 0.655, 0.270, 0.105),
+    "progress_area": (0.415, 0.355, 0.170, 0.035),
 }
 
 ALLOWED_SKILL_KEYS = ("Q", "W", "E", "R", "A", "S", "D", "F")
 
 KEY_TEMPLATES = {
-    "Q": [
-        "001111100",
-        "011000110",
-        "110000011",
-        "110000011",
-        "110000011",
-        "110011011",
-        "011001110",
-        "001111011",
-        "000000011",
-    ],
-    "W": [
-        "110000011",
-        "110000011",
-        "110010011",
-        "110111011",
-        "110111011",
-        "111101111",
-        "011000110",
-        "011000110",
-        "010000010",
-    ],
-    "E": [
-        "111111111",
-        "111111111",
-        "110000000",
-        "110000000",
-        "111111100",
-        "110000000",
-        "110000000",
-        "111111111",
-        "111111111",
-    ],
-    "R": [
-        "111111100",
-        "111111110",
-        "110000111",
-        "110000111",
-        "111111110",
-        "111111000",
-        "110011100",
-        "110001110",
-        "110000111",
-    ],
-    "A": [
-        "000111000",
-        "001111100",
-        "011000110",
-        "110000011",
-        "111111111",
-        "111111111",
-        "110000011",
-        "110000011",
-        "110000011",
-    ],
-    "S": [
-        "011111110",
-        "111000111",
-        "110000000",
-        "011111000",
-        "001111110",
-        "000000111",
-        "000000111",
-        "111000111",
-        "011111110",
-    ],
-    "D": [
-        "111111000",
-        "111111100",
-        "110001110",
-        "110000111",
-        "110000111",
-        "110000111",
-        "110001110",
-        "111111100",
-        "111111000",
-    ],
-    "F": [
-        "111111111",
-        "111111111",
-        "110000000",
-        "110000000",
-        "111111100",
-        "111111100",
-        "110000000",
-        "110000000",
-        "110000000",
-    ],
+    "Q": ["001111100", "011000110", "110000011", "110000011", "110000011", "110011011", "011001110", "001111011", "000000011"],
+    "W": ["110000011", "110000011", "110010011", "110111011", "110111011", "111101111", "011000110", "011000110", "010000010"],
+    "E": ["111111111", "111111111", "110000000", "110000000", "111111100", "110000000", "110000000", "111111111", "111111111"],
+    "R": ["111111100", "111111110", "110000111", "110000111", "111111110", "111111000", "110011100", "110001110", "110000111"],
+    "A": ["000111000", "001111100", "011000110", "110000011", "111111111", "111111111", "110000011", "110000011", "110000011"],
+    "S": ["011111110", "111000111", "110000000", "011111000", "001111110", "000000111", "000000111", "111000111", "011111110"],
+    "D": ["111111000", "111111100", "110001110", "110000111", "110000111", "110000111", "110001110", "111111100", "111111000"],
+    "F": ["111111111", "111111111", "110000000", "110000000", "111111100", "111111100", "110000000", "110000000", "110000000"],
 }
 
 COLOR_RANGES_HSV = {
@@ -153,49 +46,23 @@ COLOR_RANGES_HSV = {
     "blue": [((95, 110, 90), (132, 255, 255))],
 }
 
-CONFUSION_SLOT_INDEX = {
-    "red": 0,
-    "blue": 1,
-    "green": 2,
-    "yellow": 3,
-}
-
-CONFUSION_LABELS_KR = {
-    "red": "빨강(1)",
-    "blue": "파랑(2)",
-    "green": "초록(3)",
-    "yellow": "노랑(4)",
-}
+CONFUSION_SLOT_INDEX = {"red": 0, "blue": 1, "green": 2, "yellow": 3}
+CONFUSION_LABELS_KR = {"red": "빨강(1)", "blue": "파랑(2)", "green": "초록(3)", "yellow": "노랑(4)"}
 
 VK_SCANCODES = {
-    "Q": (0x51, 0x10),
-    "W": (0x57, 0x11),
-    "E": (0x45, 0x12),
-    "R": (0x52, 0x13),
-    "A": (0x41, 0x1E),
-    "S": (0x53, 0x1F),
-    "D": (0x44, 0x20),
-    "F": (0x46, 0x21),
+    "Q": (0x51, 0x10), "W": (0x57, 0x11), "E": (0x45, 0x12), "R": (0x52, 0x13),
+    "A": (0x41, 0x1E), "S": (0x53, 0x1F), "D": (0x44, 0x20), "F": (0x46, 0x21),
 }
 
-
-def send_scancode_key(key_char):
-    k = key_char.upper()
-    if k not in VK_SCANCODES:
-        return
-    vk, scan = VK_SCANCODES[k]
-    ctypes.windll.user32.keybd_event(vk, scan, 0, 0)
-    time.sleep(0.015)
-    ctypes.windll.user32.keybd_event(vk, scan, 0x0002, 0)
+VK_F7 = 0x76
+VK_F8 = 0x77
 
 
 def crop_rel(frame, rel_box):
     h, w = frame.shape[:2]
     rx, ry, rw, rh = rel_box
-    x1 = max(0, int(w * rx))
-    y1 = max(0, int(h * ry))
-    x2 = min(w, int(w * (rx + rw)))
-    y2 = min(h, int(h * (ry + rh)))
+    x1, y1 = max(0, int(w * rx)), max(0, int(h * ry))
+    x2, y2 = min(w, int(w * (rx + rw))), min(h, int(h * (ry + rh)))
     return frame[y1:y2, x1:x2], (x1, y1, x2 - x1, y2 - y1)
 
 
@@ -211,8 +78,7 @@ class GameAnalyzer:
     def __init__(self):
         self.templates = {}
         for ch in ALLOWED_SKILL_KEYS:
-            rows = KEY_TEMPLATES[ch]
-            arr = np.array([[255 if c == "1" else 0 for c in row] for row in rows], dtype=np.uint8)
+            arr = np.array([[255 if c == "1" else 0 for c in row] for row in KEY_TEMPLATES[ch]], dtype=np.uint8)
             self.templates[ch] = cv2.resize(arr, (27, 27), interpolation=cv2.INTER_NEAREST)
 
     def _match_glyph(self, bin_patch):
@@ -223,32 +89,26 @@ class GameAnalyzer:
         if cropped.shape[0] < 6 or cropped.shape[1] < 4:
             return None, -1.0
         glyph = cv2.resize(cropped, (27, 27), interpolation=cv2.INTER_AREA)
-
         best_ch, best_score = None, -1.0
         for ch, tmpl in self.templates.items():
-            res = cv2.matchTemplate(glyph, tmpl, cv2.TM_CCOEFF_NORMED)
-            score = float(res[0][0])
+            score = float(cv2.matchTemplate(glyph, tmpl, cv2.TM_CCOEFF_NORMED)[0][0])
             if score > best_score:
-                best_score = score
-                best_ch = ch
+                best_score, best_ch = score, ch
         return best_ch, best_score
 
     def recognize_skill_keys(self, frame):
         roi, _ = crop_rel(frame, REGIONS["skill_area"])
         if roi.size == 0:
             return []
-
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         rh, rw = gray.shape[:2]
 
         _, dark_mask = cv2.threshold(gray, 80, 255, cv2.THRESH_BINARY_INV)
         contours, _ = cv2.findContours(dark_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-
         keycap_boxes = []
         for cnt in contours:
             x, y, w, h = cv2.boundingRect(cnt)
-            aspect = w / float(max(1, h))
-            if 26 <= w <= rw * 0.22 and 26 <= h <= rh * 0.65 and 0.72 <= aspect <= 1.35:
+            if 26 <= w <= rw * 0.22 and 26 <= h <= rh * 0.65 and 0.72 <= (w / float(max(1, h))) <= 1.35:
                 keycap_boxes.append((x, y, w, h))
 
         keycap_boxes.sort(key=lambda b: (b[0], -b[2] * b[3]))
@@ -258,15 +118,12 @@ class GameAnalyzer:
                 filtered_caps.append(box)
 
         if 2 <= len(filtered_caps) <= 6:
-            mid_ys = [b[1] + b[3] * 0.5 for b in filtered_caps]
-            median_y = float(np.median(mid_ys))
+            median_y = float(np.median([b[1] + b[3] * 0.5 for b in filtered_caps]))
             aligned_caps = [b for b in filtered_caps if abs((b[1] + b[3] * 0.5) - median_y) <= 20.0]
-
             if 2 <= len(aligned_caps) <= 5:
                 seq = []
                 for x, y, w, h in aligned_caps:
-                    pad_x = max(4, int(w * 0.22))
-                    pad_y = max(4, int(h * 0.22))
+                    pad_x, pad_y = max(4, int(w * 0.22)), max(4, int(h * 0.22))
                     inner = gray[y + pad_y:y + h - pad_y, x + pad_x:x + w - pad_x]
                     if inner.size == 0:
                         continue
@@ -277,30 +134,23 @@ class GameAnalyzer:
                 if len(seq) == len(aligned_caps) and 2 <= len(seq) <= 5:
                     return seq
 
-        best_sequence = []
-        best_avg_score = 0.0
+        best_sequence, best_avg_score = [], 0.0
         for mode_flag in (cv2.THRESH_BINARY_INV, cv2.THRESH_BINARY):
             _, thresh = cv2.threshold(gray, 115, 255, mode_flag)
             cnts, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             boxes = []
-            for cnt in cnts:
-                x, y, w, h = cv2.boundingRect(cnt)
-                aspect = w / float(max(1, h))
-                if 8 <= w <= rw * 0.16 and 10 <= h <= rh * 0.45 and 0.35 <= aspect <= 1.30:
-                    boxes.append((x, y, w, h))
-
+            for c in cnts:
+                bx, by, bw, bh = cv2.boundingRect(c)
+                if 8 <= bw <= rw * 0.16 and 10 <= bh <= rh * 0.45 and 0.35 <= (bw / float(max(1, bh))) <= 1.30:
+                    boxes.append((bx, by, bw, bh))
             if not (2 <= len(boxes) <= 6):
                 continue
-
             boxes.sort(key=lambda b: b[0])
-            mid_ys = [b[1] + b[3] * 0.5 for b in boxes]
-            median_y = float(np.median(mid_ys))
+            median_y = float(np.median([b[1] + b[3] * 0.5 for b in boxes]))
             aligned = [b for b in boxes if abs((b[1] + b[3] * 0.5) - median_y) <= 18.0]
             if not (2 <= len(aligned) <= 5):
                 continue
-
-            seq = []
-            scores = []
+            seq, scores = [], []
             for x, y, w, h in aligned:
                 ch, sc = self._match_glyph(thresh[y:y + h, x:x + w])
                 if ch and sc >= 0.42:
@@ -309,9 +159,7 @@ class GameAnalyzer:
             if len(seq) == len(aligned) and 2 <= len(seq) <= 5:
                 avg_sc = sum(scores) / len(scores)
                 if avg_sc > best_avg_score:
-                    best_avg_score = avg_sc
-                    best_sequence = seq
-
+                    best_avg_score, best_sequence = avg_sc, seq
         return best_sequence
 
     def detect_color_confusion(self, frame):
@@ -322,14 +170,11 @@ class GameAnalyzer:
             return None
 
         hsv_word = cv2.cvtColor(word_roi, cv2.COLOR_BGR2HSV)
-        best_color = None
-        best_pixels = 60
+        best_color, best_pixels = None, 60
         for cname in ("red", "blue", "green", "yellow"):
             cnt = int(np.count_nonzero(color_mask(hsv_word, cname)))
             if cnt > best_pixels:
-                best_pixels = cnt
-                best_color = cname
-
+                best_pixels, best_color = cnt, cname
         if not best_color:
             return None
 
@@ -340,156 +185,113 @@ class GameAnalyzer:
         problem_sig = f"{best_color}:{word_geom}:{prog_sum}"
 
         hsv_choice = cv2.cvtColor(choice_roi, cv2.COLOR_BGR2HSV)
-        target_mask = color_mask(hsv_choice, best_color)
-        contours, _ = cv2.findContours(target_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
+        contours, _ = cv2.findContours(color_mask(hsv_choice, best_color), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         click_pt = None
         if contours:
             largest = max(contours, key=cv2.contourArea)
             if cv2.contourArea(largest) >= 50:
                 x, y, w, h = cv2.boundingRect(largest)
                 click_pt = (cx0 + x + w // 2, cy0 + y + h // 2)
-
         if click_pt is None:
             slot = CONFUSION_SLOT_INDEX[best_color]
-            slot_w = cw / 4.0
-            click_pt = (int(cx0 + slot_w * (slot + 0.5)), int(cy0 + ch * 0.45))
-
+            click_pt = (int(cx0 + (cw / 4.0) * (slot + 0.5)), int(cy0 + ch * 0.45))
         return best_color, click_pt, problem_sig
 
     def detect_bullseye_target(self, hsv_play, px0, py0, total_px):
         red_m = color_mask(hsv_play, "red")
         yellow_m = color_mask(hsv_play, "yellow")
-
-        combined = cv2.bitwise_or(red_m, yellow_m)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-        closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel)
-
+        closed = cv2.morphologyEx(
+            cv2.bitwise_or(red_m, yellow_m),
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+        )
         contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        best_center = None
-        best_score = -1.0
-
+        best_center, best_score = None, -1.0
         for cnt in contours:
             area = cv2.contourArea(cnt)
             if not (24 <= area <= total_px * 0.22):
                 continue
             x, y, w, h = cv2.boundingRect(cnt)
-            aspect = w / float(max(1, h))
-            if not (0.65 <= aspect <= 1.45):
+            if not (0.65 <= (w / float(max(1, h))) <= 1.45):
                 continue
-
-            sub_r = red_m[y:y + h, x:x + w]
-            sub_y = yellow_m[y:y + h, x:x + w]
-            r_px = int(np.count_nonzero(sub_r))
-            y_px = int(np.count_nonzero(sub_y))
-
+            sub_r, sub_y = red_m[y:y + h, x:x + w], yellow_m[y:y + h, x:x + w]
+            r_px, y_px = int(np.count_nonzero(sub_r)), int(np.count_nonzero(sub_y))
             if r_px >= 12:
                 if y_px >= 2:
                     ys, xs = np.where(sub_y > 0)
-                    cx = px0 + x + int(np.mean(xs))
-                    cy = py0 + y + int(np.mean(ys))
+                    cx, cy = px0 + x + int(np.mean(xs)), py0 + y + int(np.mean(ys))
                 else:
-                    cx = px0 + x + w // 2
-                    cy = py0 + y + h // 2
-
+                    cx, cy = px0 + x + w // 2, py0 + y + h // 2
                 score = r_px + y_px * 3.0
                 if score > best_score:
-                    best_score = score
-                    best_center = (cx, cy)
-
+                    best_score, best_center = score, (cx, cy)
         return best_center
 
     def detect_tracking_bot(self, hsv_play, px0, py0, total_px):
         orange_m = color_mask(hsv_play, "orange")
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 15))
-        merged = cv2.morphologyEx(orange_m, cv2.MORPH_CLOSE, kernel)
-
+        merged = cv2.morphologyEx(
+            orange_m,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 15)),
+        )
         contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        best_center = None
-        best_area = 0.0
-
+        best_center, best_area = None, 0.0
         for cnt in contours:
             area = cv2.contourArea(cnt)
             if not (120 <= area <= total_px * 0.25):
                 continue
             x, y, w, h = cv2.boundingRect(cnt)
-            aspect = w / float(max(1, h))
-            if not (0.55 <= aspect <= 1.55):
+            if not (0.55 <= (w / float(max(1, h))) <= 1.55):
                 continue
-
-            sub_o = orange_m[y:y + h, x:x + w]
-            if int(np.count_nonzero(sub_o)) < 60:
-                continue
-
-            if area > best_area:
-                best_area = area
-                best_center = (px0 + x + w // 2, py0 + y + h // 2)
-
+            if int(np.count_nonzero(orange_m[y:y + h, x:x + w])) >= 60 and area > best_area:
+                best_area, best_center = area, (px0 + x + w // 2, py0 + y + h // 2)
         return best_center
 
     def analyze(self, frame, selected_mode="auto"):
         play_roi, (px0, py0, pw, ph) = crop_rel(frame, REGIONS["play_area"])
         hsv_play = cv2.cvtColor(play_roi, cv2.COLOR_BGR2HSV)
         total_px = max(1, play_roi.shape[0] * play_roi.shape[1])
-
-        green_px = int(np.count_nonzero(color_mask(hsv_play, "green")))
-        red_px = int(np.count_nonzero(color_mask(hsv_play, "red")))
-        green_ratio = green_px / total_px
-        red_ratio = red_px / total_px
+        green_ratio = int(np.count_nonzero(color_mask(hsv_play, "green"))) / total_px
+        red_ratio = int(np.count_nonzero(color_mask(hsv_play, "red"))) / total_px
 
         if selected_mode == "cps_spam":
             return "cps_spam", 0.99, (px0 + pw // 2, py0 + ph // 2), "10초 연타 모드"
-
         if selected_mode in ("auto", "green_light"):
             if green_ratio >= 0.35:
                 return "green_light", 0.98, (px0 + pw // 2, py0 + ph // 2), f"초록불 감지 ({green_ratio:.0%})"
             if selected_mode == "green_light":
                 return "wait", 0.50, None, f"초록불 대기 중 (빨강 {red_ratio:.0%})"
-
         if selected_mode in ("auto", "skill_combo"):
             keys = self.recognize_skill_keys(frame)
             if keys:
                 return "skill_combo", 0.94, keys, f"스킬키 키보드 입력: {' -> '.join(keys)}"
             if selected_mode == "skill_combo":
                 return "wait", 0.50, None, "스킬키(Q W E R A S D F) 대기 중"
-
         if selected_mode in ("auto", "color_confusion"):
             cc = self.detect_color_confusion(frame)
             if cc:
                 cname, pt, sig = cc
-                label_kr = CONFUSION_LABELS_KR.get(cname, cname)
-                return "color_confusion", 0.95, (pt, sig), f"색 헷갈림 -> {label_kr} 클릭"
+                return "color_confusion", 0.95, (pt, sig), f"색 헷갈림 -> {CONFUSION_LABELS_KR.get(cname, cname)} 클릭"
             if selected_mode == "color_confusion":
                 return "wait", 0.50, None, "색 헷갈림 제시어 대기 중"
-
         if selected_mode in ("auto", "target"):
             center = self.detect_bullseye_target(hsv_play, px0, py0, total_px)
             if center:
                 return "target", 0.95, center, f"과녁 중심 ({center[0]}, {center[1]})"
             if selected_mode == "target":
                 return "wait", 0.50, None, "에임 과녁 탐색 중"
-
         if selected_mode in ("auto", "tracking"):
             t_center = self.detect_tracking_bot(hsv_play, px0, py0, total_px)
             if t_center:
                 return "tracking", 0.94, t_center, f"트래킹 물체 추적 ({t_center[0]}, {t_center[1]})"
             if selected_mode == "tracking":
                 return "wait", 0.50, None, "트래킹 물체 탐색 중"
-
         return "idle", 0.0, None, "활성 미니게임 대기 중"
 
 
 class AutoController:
     def __init__(self):
-        self.mouse = mouse.Controller()
-        self.kb = keyboard.Controller()
-        self.last_action_time = 0.0
-        self.last_skill_sig = ""
-        self.last_skill_time = 0.0
-        self.last_target_pos = None
-        self.last_target_time = 0.0
-        self.last_confusion_sig = ""
-        self.last_confusion_time = 0.0
+        self.reset()
 
     def reset(self):
         self.last_action_time = 0.0
@@ -510,31 +312,21 @@ class AutoController:
         self.last_confusion_sig = ""
 
     def _move_cursor(self, abs_x, abs_y):
-        try:
-            ctypes.windll.user32.SetCursorPos(int(abs_x), int(abs_y))
-        except Exception:
-            self.mouse.position = (int(abs_x), int(abs_y))
+        ctypes.windll.user32.SetCursorPos(int(abs_x), int(abs_y))
 
     def _fast_left_click(self, abs_x, abs_y):
         self._move_cursor(abs_x, abs_y)
-        try:
-            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)
-            time.sleep(0.004)
-            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)
-        except Exception:
-            self.mouse.click(mouse.Button.left, 1)
+        ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)
+        time.sleep(0.004)
+        ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)
 
     def _tap_key(self, key_char):
         k = key_char.upper()
-        if k not in VK_SCANCODES:
-            return
-        try:
-            send_scancode_key(k)
-        except Exception:
-            ch = k.lower()
-            self.kb.press(ch)
-            time.sleep(0.014)
-            self.kb.release(ch)
+        if k in VK_SCANCODES:
+            vk, scan = VK_SCANCODES[k]
+            ctypes.windll.user32.keybd_event(vk, scan, 0, 0)
+            time.sleep(0.015)
+            ctypes.windll.user32.keybd_event(vk, scan, 0x0002, 0)
 
     def execute(self, game_type, payload, mon_offset):
         now = time.monotonic()
@@ -544,21 +336,16 @@ class AutoController:
             if now - self.last_action_time >= 0.35:
                 self._fast_left_click(ox + payload[0], oy + payload[1])
                 self.last_action_time = now
-
         elif game_type == "target":
             tx, ty = payload
             if self.last_target_pos is not None:
-                dist = math.hypot(tx - self.last_target_pos[0], ty - self.last_target_pos[1])
-                if dist < 14.0 and (now - self.last_target_time) < 0.14:
+                if math.hypot(tx - self.last_target_pos[0], ty - self.last_target_pos[1]) < 14.0 and (now - self.last_target_time) < 0.14:
                     return
-
             self._fast_left_click(ox + tx, oy + ty)
             self.last_target_pos = (tx, ty)
             self.last_target_time = now
-
         elif game_type == "tracking":
             self._move_cursor(ox + payload[0], oy + payload[1])
-
         elif game_type == "skill_combo":
             sig = "".join(payload)
             if sig == self.last_skill_sig and (now - self.last_skill_time) < 0.55:
@@ -568,7 +355,6 @@ class AutoController:
                 time.sleep(0.020)
             self.last_skill_sig = sig
             self.last_skill_time = now
-
         elif game_type == "color_confusion":
             (cx, cy), sig = payload
             if sig == self.last_confusion_sig and (now - self.last_confusion_time) < 0.45:
@@ -576,7 +362,6 @@ class AutoController:
             self._fast_left_click(ox + cx, oy + cy)
             self.last_confusion_sig = sig
             self.last_confusion_time = now
-
         elif game_type == "cps_spam":
             if now - self.last_action_time >= 0.012:
                 self._fast_left_click(ox + payload[0], oy + payload[1])
@@ -609,7 +394,7 @@ class App:
         self.last_f7_time = 0.0
 
         self._build_ui()
-        self._start_hotkey()
+        self._poll_hotkeys()
         self._pump_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -654,7 +439,7 @@ class App:
                 kind, val = self.ui_queue.get_nowait()
                 if kind == "log":
                     self.logbox.configure(state="normal")
-                    self.logbox.insert("end", val + "\\n")
+                    self.logbox.insert("end", val + "\n")
                     self.logbox.see("end")
                     self.logbox.configure(state="disabled")
                 elif kind == "status":
@@ -666,22 +451,20 @@ class App:
         if self.root.winfo_exists():
             self.root.after(60, self._pump_ui)
 
-    def _start_hotkey(self):
-        def on_press(key):
-            if key == keyboard.Key.f7:
-                now = time.monotonic()
-                if now - self.last_f7_time >= 0.25:
-                    self.last_f7_time = now
-                    self.root.after(0, self.toggle_auto)
-            elif key == keyboard.Key.f8:
-                self.root.after(0, self.emergency_stop)
-
+    def _poll_hotkeys(self):
+        """백그라운드 훅 없이 GetAsyncKeyState로 F7/F8 감지 (충돌 0%)"""
         try:
-            listener = keyboard.Listener(on_press=on_press)
-            listener.daemon = True
-            listener.start()
-        except Exception as e:
-            self.log(f"전역 단축키 초기화 경고: {e}")
+            if ctypes.windll.user32.GetAsyncKeyState(VK_F7) & 0x8000:
+                now = time.monotonic()
+                if now - self.last_f7_time >= 0.30:
+                    self.last_f7_time = now
+                    self.toggle_auto()
+            if ctypes.windll.user32.GetAsyncKeyState(VK_F8) & 0x8000:
+                self.emergency_stop()
+        except Exception:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(40, self._poll_hotkeys)
 
     def start_capture(self):
         if self.running:
@@ -721,11 +504,12 @@ class App:
             self.log("[F7] 자동 플레이 꺼짐")
 
     def emergency_stop(self):
-        self.auto_enabled = False
-        self.controller.reset()
-        self.auto_btn.configure(text="자동 플레이 켜기 (F7)")
-        self.status_var.set("상태: F8 긴급 정지됨")
-        self.log("[F8] 긴급 정지 발동!")
+        if self.auto_enabled:
+            self.auto_enabled = False
+            self.controller.reset()
+            self.auto_btn.configure(text="자동 플레이 켜기 (F7)")
+            self.status_var.set("상태: F8 긴급 정지됨")
+            self.log("[F8] 긴급 정지 발동!")
 
     def _loop(self):
         try:
@@ -756,7 +540,7 @@ class App:
                     if wait > 0:
                         self.stop_event.wait(wait)
         except Exception as exc:
-            self.log(f"오류 발생: {exc}\\n{traceback.format_exc()}")
+            self.log(f"오류 발생: {exc}\n{traceback.format_exc()}")
             self.root.after(0, self.stop_capture)
 
     def on_close(self):
@@ -765,73 +549,7 @@ class App:
         self.root.destroy()
 
 
-def main():
-    try:
-        root = tk.Tk()
-        App(root)
-        root.mainloop()
-    except Exception as exc:
-        show_fatal_error(f"프로그램 실행 중 오류 발생:\\n{exc}\\n\\n{traceback.format_exc()}")
-
-
 if __name__ == "__main__":
-    main()
-'''
-
-ast.parse(main_py)
-
-out_dir = Path("/mnt/data/gg_island_fixed")
-out_dir.mkdir(parents=True, exist_ok=True)
-wf_dir = out_dir / ".github" / "workflows"
-wf_dir.mkdir(parents=True, exist_ok=True)
-
-(out_dir / "main.py").write_text(main_py, encoding="utf-8")
-(out_dir / "requirements.txt").write_text(
-    "opencv-python-headless\nnumpy\nmss\npynput\npyinstaller\n", encoding="utf-8"
-)
-(wf_dir / "build-windows-exe.yml").write_text(
-    """name: Build GG Island AI EXE
-
-on:
-  push:
-    branches: [ "main" ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Build EXE
-        run: |
-          pyinstaller --noconfirm --onefile --windowed --name "GGIslandAI" --hidden-import=pynput.keyboard._win32 --hidden-import=pynput.mouse._win32 main.py
-
-      - name: Upload EXE artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: GGIslandAI-Windows
-          path: dist/GGIslandAI.exe
-""",
-    encoding="utf-8",
-)
-
-zip_path = Path("/mnt/data/GG-Island-AI-Fixed.zip")
-with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-    for p in out_dir.rglob("*"):
-        if p.is_file():
-            zf.write(p, p.relative_to(out_dir))
-
-print("Verified & ZIP created:", zip_path)
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
