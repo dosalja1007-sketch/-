@@ -305,4 +305,416 @@ class GameAnalyzer:
 
         return best_color, click_pt, problem_sig
 
-    def
+    def detect_bullseye_target(self, hsv_play, px0, py0, total_px):
+        """에임 과녁(붉은 테두리 + 노란 십자 중심) 정밀 판별"""
+        red_m = color_mask(hsv_play, "red")
+        yellow_m = color_mask(hsv_play, "yellow")
+        combined = cv2.bitwise_or(red_m, yellow_m)
+
+        contours, _ = cv2.findContours(combined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best_center = None
+        best_score = -1.0
+
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if not (80 <= area <= total_px * 0.20):
+                continue
+            x, y, w, h = cv2.boundingRect(cnt)
+            aspect = w / float(max(1, h))
+            if not (0.72 <= aspect <= 1.38):
+                continue
+
+            sub_y = yellow_m[y:y + h, x:x + w]
+            sub_r = red_m[y:y + h, x:x + w]
+            y_px = int(np.count_nonzero(sub_y))
+            r_px = int(np.count_nonzero(sub_r))
+
+            if y_px >= 6 and r_px >= 30:
+                ys, xs = np.where(sub_y > 0)
+                cx = px0 + x + int(np.mean(xs))
+                cy = py0 + y + int(np.mean(ys))
+                score = r_px + y_px * 2.0
+                if score > best_score:
+                    best_score = score
+                    best_center = (cx, cy)
+
+        return best_center
+
+    def detect_tracking_bot(self, hsv_play, px0, py0, total_px):
+        """트래킹 목표물(주황색 몸통 + 검은 바이저 + 노란 안테나) 정밀 추적"""
+        orange_m = color_mask(hsv_play, "orange")
+        # 검은 바이저로 상·하단 주황 몸통이 갈라져 보이므로 모폴로지 클로징으로 하나의 물체로 결합
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 15))
+        merged = cv2.morphologyEx(orange_m, cv2.MORPH_CLOSE, kernel)
+
+        contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best_center = None
+        best_area = 0.0
+
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if not (120 <= area <= total_px * 0.25):
+                continue
+            x, y, w, h = cv2.boundingRect(cnt)
+            aspect = w / float(max(1, h))
+            if not (0.55 <= aspect <= 1.55):
+                continue
+
+            # 주황 몸통 픽셀이 충분히 포함되어 있는지 확인
+            sub_o = orange_m[y:y + h, x:x + w]
+            if int(np.count_nonzero(sub_o)) < 60:
+                continue
+
+            if area > best_area:
+                best_area = area
+                # 바운딩 박스 정중앙(바이저 중앙부) 반환
+                best_center = (px0 + x + w // 2, py0 + y + h // 2)
+
+        return best_center
+
+    def analyze(self, frame, selected_mode="auto"):
+        play_roi, (px0, py0, pw, ph) = crop_rel(frame, REGIONS["play_area"])
+        hsv_play = cv2.cvtColor(play_roi, cv2.COLOR_BGR2HSV)
+        total_px = max(1, play_roi.shape[0] * play_roi.shape[1])
+
+        green_px = int(np.count_nonzero(color_mask(hsv_play, "green")))
+        red_px = int(np.count_nonzero(color_mask(hsv_play, "red")))
+        green_ratio = green_px / total_px
+        red_ratio = red_px / total_px
+
+        # 1) 10초 연타
+        if selected_mode == "cps_spam":
+            return "cps_spam", 0.99, (px0 + pw // 2, py0 + ph // 2), "10초 연타 모드"
+
+        # 2) 초록불 반응
+        if selected_mode in ("auto", "green_light"):
+            if green_ratio >= 0.35:
+                return "green_light", 0.98, (px0 + pw // 2, py0 + ph // 2), f"초록불 감지 ({green_ratio:.0%})"
+            if selected_mode == "green_light":
+                return "wait", 0.50, None, f"초록불 대기 중 (빨강 {red_ratio:.0%})"
+
+        # 3) 스킬키 콤보 (Q, W, E, R, A, S, D, F)
+        if selected_mode in ("auto", "skill_combo"):
+            keys = self.recognize_skill_keys(frame)
+            if keys:
+                return "skill_combo", 0.94, keys, f"스킬키: {' -> '.join(keys)}"
+            if selected_mode == "skill_combo":
+                return "wait", 0.50, None, "스킬키(Q W E R A S D F) 대기 중"
+
+        # 4) 색 헷갈림
+        if selected_mode in ("auto", "color_confusion"):
+            cc = self.detect_color_confusion(frame)
+            if cc:
+                cname, pt, sig = cc
+                label_kr = CONFUSION_LABELS_KR.get(cname, cname)
+                return "color_confusion", 0.95, (pt, sig), f"색 헷갈림 -> {label_kr} 클릭"
+            if selected_mode == "color_confusion":
+                return "wait", 0.50, None, "색 헷갈림 제시어 대기 중"
+
+        # 5) 에임 과녁 (1과녁 1회 클릭 전용)
+        if selected_mode in ("auto", "target"):
+            center = self.detect_bullseye_target(hsv_play, px0, py0, total_px)
+            if center:
+                return "target", 0.95, center, f"과녁 중심 ({center[0]}, {center[1]})"
+            if selected_mode == "target":
+                return "wait", 0.50, None, "에임 과녁 탐색 중"
+
+        # 6) 트래킹 (주황 로봇 물체 실시간 커서 추적)
+        if selected_mode in ("auto", "tracking"):
+            t_center = self.detect_tracking_bot(hsv_play, px0, py0, total_px)
+            if t_center:
+                return "tracking", 0.94, t_center, f"트래킹 물체 추적 ({t_center[0]}, {t_center[1]})"
+            if selected_mode == "tracking":
+                return "wait", 0.50, None, "트래킹 물체 탐색 중"
+
+        return "idle", 0.0, None, "활성 미니게임 대기 중"
+
+
+class AutoController:
+    def __init__(self):
+        self.mouse = mouse.Controller()
+        self.kb = keyboard.Controller()
+        self.last_action_time = 0.0
+        self.last_skill_sig = ""
+        self.last_skill_time = 0.0
+        self.last_target_pos = None
+        self.last_target_time = 0.0
+        self.last_confusion_sig = ""
+        self.last_confusion_time = 0.0
+
+    def reset(self):
+        self.last_action_time = 0.0
+        self.last_skill_sig = ""
+        self.last_skill_time = 0.0
+        self.last_target_pos = None
+        self.last_target_time = 0.0
+        self.last_confusion_sig = ""
+        self.last_confusion_time = 0.0
+
+    def clear_target_lock(self):
+        self.last_target_pos = None
+
+    def clear_skill_lock(self):
+        self.last_skill_sig = ""
+
+    def clear_confusion_lock(self):
+        self.last_confusion_sig = ""
+
+    def _move_cursor(self, abs_x, abs_y):
+        """Windows SetCursorPos 우선 사용으로 60FPS 지연 없는 즉시 커서 이동"""
+        try:
+            ctypes.windll.user32.SetCursorPos(int(abs_x), int(abs_y))
+        except Exception:
+            self.mouse.position = (int(abs_x), int(abs_y))
+
+    def _tap_key(self, key_char):
+        k = key_char.upper()
+        if k not in VK_SCANCODES:
+            return
+        vk, scan = VK_SCANCODES[k]
+        try:
+            ctypes.windll.user32.keybd_event(vk, scan, 0, 0)
+            time.sleep(0.014)
+            ctypes.windll.user32.keybd_event(vk, scan, 0x0002, 0)
+        except Exception:
+            ch = k.lower()
+            self.kb.press(ch)
+            time.sleep(0.014)
+            self.kb.release(ch)
+
+    def execute(self, game_type, payload, mon_offset):
+        now = time.monotonic()
+        ox, oy = mon_offset
+
+        if game_type == "green_light":
+            if now - self.last_action_time >= 0.35:
+                self._move_cursor(ox + payload[0], oy + payload[1])
+                self.mouse.click(mouse.Button.left, 1)
+                self.last_action_time = now
+
+        elif game_type == "target":
+            tx, ty = payload
+            if self.last_target_pos is not None:
+                dist = math.hypot(tx - self.last_target_pos[0], ty - self.last_target_pos[1])
+                if dist < 22.0 and (now - self.last_target_time) < 0.35:
+                    return
+
+            self._move_cursor(ox + tx, oy + ty)
+            self.mouse.click(mouse.Button.left, 1)
+            self.last_target_pos = (tx, ty)
+            self.last_target_time = now
+
+        elif game_type == "tracking":
+            # 클릭하지 않고 목표 물체 정중앙을 60FPS로 계속 따라감
+            self._move_cursor(ox + payload[0], oy + payload[1])
+
+        elif game_type == "skill_combo":
+            sig = "".join(payload)
+            if sig == self.last_skill_sig and (now - self.last_skill_time) < 0.65:
+                return
+            for k in payload:
+                self._tap_key(k)
+                time.sleep(0.022)
+            self.last_skill_sig = sig
+            self.last_skill_time = now
+
+        elif game_type == "color_confusion":
+            (cx, cy), sig = payload
+            if sig == self.last_confusion_sig and (now - self.last_confusion_time) < 0.45:
+                return
+            self._move_cursor(ox + cx, oy + cy)
+            self.mouse.click(mouse.Button.left, 1)
+            self.last_confusion_sig = sig
+            self.last_confusion_time = now
+
+        elif game_type == "cps_spam":
+            if now - self.last_action_time >= 0.012:
+                self._move_cursor(ox + payload[0], oy + payload[1])
+                self.mouse.click(mouse.Button.left, 1)
+                self.last_action_time = now
+
+
+class App:
+    MODES = [
+        ("자동 판별 (전체 6종)", "auto"),
+        ("1. 초록불 반응", "green_light"),
+        ("2. 에임 과녁", "target"),
+        ("3. 트래킹", "tracking"),
+        ("4. 스킬키", "skill_combo"),
+        ("5. 색 헷갈림", "color_confusion"),
+        ("6. 10초 연타", "cps_spam"),
+    ]
+
+    def __init__(self, root):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("760x560")
+
+        self.analyzer = GameAnalyzer()
+        self.controller = AutoController()
+        self.running = False
+        self.auto_enabled = False
+        self.stop_event = threading.Event()
+        self.ui_queue = queue.Queue()
+        self.mode_var = tk.StringVar(value="auto")
+        self.last_f7_time = 0.0
+
+        self._build_ui()
+        self._start_hotkey()
+        self._pump_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _build_ui(self):
+        main = ttk.Frame(self.root, padding=14)
+        main.pack(fill="both", expand=True)
+
+        ttk.Label(main, text=APP_TITLE, font=("맑은 고딕", 16, "bold")).pack(anchor="w")
+        ttk.Label(main, text="F7: 자동 플레이 켜기 / 끄기   |   F8: 즉시 긴급 정지", font=("맑은 고딕", 9)).pack(anchor="w", pady=(2, 10))
+
+        mode_frame = ttk.LabelFrame(main, text="실행 모드 선택 (자동 판별 또는 개별 게임 고정)", padding=8)
+        mode_frame.pack(fill="x", pady=(0, 10))
+        for idx, (label, val) in enumerate(self.MODES):
+            rb = ttk.Radiobutton(mode_frame, text=label, value=val, variable=self.mode_var)
+            rb.grid(row=idx // 4, column=idx % 4, sticky="w", padx=8, pady=3)
+
+        btn_row = ttk.Frame(main)
+        btn_row.pack(fill="x", pady=(0, 10))
+        self.start_btn = ttk.Button(btn_row, text="화면 분석 시작", command=self.start_capture)
+        self.start_btn.pack(side="left", padx=(0, 6))
+        self.stop_btn = ttk.Button(btn_row, text="분석 중지", command=self.stop_capture, state="disabled")
+        self.stop_btn.pack(side="left", padx=6)
+        self.auto_btn = ttk.Button(btn_row, text="자동 플레이 켜기 (F7)", command=self.toggle_auto)
+        self.auto_btn.pack(side="left", padx=6)
+        ttk.Button(btn_row, text="긴급 정지 (F8)", command=self.emergency_stop).pack(side="left", padx=6)
+
+        self.status_var = tk.StringVar(value="상태: 대기 중 (게임 창에서 F7을 누르면 바로 시작)")
+        ttk.Label(main, textvariable=self.status_var, font=("맑은 고딕", 10, "bold")).pack(anchor="w", pady=2)
+        self.detect_var = tk.StringVar(value="감지 결과: 대기 중")
+        ttk.Label(main, textvariable=self.detect_var, font=("맑은 고딕", 11, "bold"), foreground="#0b57d0").pack(anchor="w", pady=(2, 8))
+
+        self.logbox = tk.Text(main, height=16, state="disabled", font=("Consolas", 9))
+        self.logbox.pack(fill="both", expand=True)
+        self.log("준비 완료. 게임 창에서 F7 키를 누르면 자동 플레이가 켜지고, 다시 누르면 꺼집니다.")
+
+    def log(self, msg):
+        self.ui_queue.put(("log", f"[{time.strftime('%H:%M:%S')}] {msg}"))
+
+    def _pump_ui(self):
+        try:
+            while True:
+                kind, val = self.ui_queue.get_nowait()
+                if kind == "log":
+                    self.logbox.configure(state="normal")
+                    self.logbox.insert("end", val + "\n")
+                    self.logbox.see("end")
+                    self.logbox.configure(state="disabled")
+                elif kind == "status":
+                    self.status_var.set(val)
+                elif kind == "detect":
+                    self.detect_var.set(val)
+        except queue.Empty:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(60, self._pump_ui)
+
+    def _start_hotkey(self):
+        def on_press(key):
+            if key == keyboard.Key.f7:
+                now = time.monotonic()
+                # 키 꾹 눌림으로 인한 연속 토글 방지 (0.25초 디바운스)
+                if now - self.last_f7_time >= 0.25:
+                    self.last_f7_time = now
+                    self.root.after(0, self.toggle_auto)
+            elif key == keyboard.Key.f8:
+                self.root.after(0, self.emergency_stop)
+
+        listener = keyboard.Listener(on_press=on_press)
+        listener.daemon = True
+        listener.start()
+
+    def start_capture(self):
+        if self.running:
+            return
+        self.running = True
+        self.stop_event.clear()
+        self.start_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        self.status_var.set("상태: 화면 분석 실행 중")
+        self.log("화면 캡처 및 실시간 분석 시작")
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop_capture(self):
+        self.running = False
+        self.auto_enabled = False
+        self.stop_event.set()
+        self.start_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        self.auto_btn.configure(text="자동 플레이 켜기 (F7)")
+        self.status_var.set("상태: 중지됨")
+        self.log("화면 분석 중지")
+
+    def toggle_auto(self):
+        if not self.auto_enabled:
+            if not self.running:
+                self.start_capture()
+            self.auto_enabled = True
+            self.controller.reset()
+            self.auto_btn.configure(text="자동 플레이 끄기 (F7)")
+            self.status_var.set("상태: 실행 중 · 자동 플레이 ON (F7로 끄기)")
+            self.log("[F7] 자동 플레이 켜짐")
+        else:
+            self.auto_enabled = False
+            self.controller.reset()
+            self.auto_btn.configure(text="자동 플레이 켜기 (F7)")
+            self.status_var.set("상태: 실행 중 · 자동 플레이 OFF (F7로 켜기)")
+            self.log("[F7] 자동 플레이 꺼짐")
+
+    def emergency_stop(self):
+        self.auto_enabled = False
+        self.controller.reset()
+        self.auto_btn.configure(text="자동 플레이 켜기 (F7)")
+        self.status_var.set("상태: F8 긴급 정지됨")
+        self.log("[F8] 긴급 정지 발동!")
+
+    def _loop(self):
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[1]
+                offset = (mon["left"], mon["top"])
+                while self.running and not self.stop_event.is_set():
+                    t0 = time.monotonic()
+                    raw = np.array(sct.grab(mon))
+                    frame = cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
+
+                    mode = self.mode_var.get()
+                    game_type, conf, payload, detail = self.analyzer.analyze(frame, mode)
+                    self.ui_queue.put(("detect", f"감지: {game_type} ({conf:.2f}) | {detail}"))
+
+                    if game_type != "target":
+                        self.controller.clear_target_lock()
+                    if game_type != "skill_combo":
+                        self.controller.clear_skill_lock()
+                    if game_type != "color_confusion":
+                        self.controller.clear_confusion_lock()
+
+                    if self.auto_enabled and payload is not None:
+                        self.controller.execute(game_type, payload, offset)
+
+                    elapsed = time.monotonic() - t0
+                    wait = max(0.0, (1.0 / 60.0) - elapsed)
+                    if wait > 0:
+                        self.stop_event.wait(wait)
+        except Exception as exc:
+            self.log(f"오류 발생: {exc}\n{traceback.format_exc()}")
+            self.root.after(0, self.stop_capture)
+
+    def on_close(self):
+        self.running = False
+        self.stop_event.set()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
